@@ -32,7 +32,7 @@ Allowed browser origins are:
 - `https://development.0fluffstart.pages.dev`
 - Valid `chrome-extension://` origins
 - Valid `moz-extension://` origins
-- `http://localhost` and `http://127.0.0.1` development origins
+- `http://localhost`, `http://127.0.0.1`, and `http://[::1]` development origins
 
 Requests with an unrecognized `Origin` are rejected. Requests without an `Origin` header remain usable for non-browser/server-side clients.
 
@@ -56,7 +56,11 @@ Requests with an unrecognized `Origin` are rejected. Requests without an `Origin
 
 ### Deploy to Cloudflare
 
-`npx wrangler deploy`
+1. Create a KV namespace for rate limiting if deploying your own instance:
+   `npx wrangler kv namespace create RATE_LIMIT_KV`
+2. Update the `id` under `kv_namespaces` in `wrangler.jsonc` with your namespace ID.
+3. Deploy:
+   `npx wrangler deploy`
 
 ## License
 

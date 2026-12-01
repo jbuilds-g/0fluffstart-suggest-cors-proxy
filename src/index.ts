@@ -44,7 +44,7 @@ function getAllowedOrigin(request: Request): string | null {
 
     if (
       parsed.protocol === "http:" &&
-      ["localhost", "127.0.0.1", "::1"].includes(parsed.hostname)
+      ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname)
     ) {
       return parsed.origin;
     }
@@ -52,9 +52,15 @@ function getAllowedOrigin(request: Request): string | null {
     if (
       (parsed.protocol === "chrome-extension:" ||
         parsed.protocol === "moz-extension:") &&
-      parsed.hostname
+      parsed.hostname &&
+      (parsed.pathname === "/" || parsed.pathname === "") &&
+      !parsed.port &&
+      !parsed.search &&
+      !parsed.hash &&
+      !parsed.username &&
+      !parsed.password
     ) {
-      return parsed.origin;
+      return `${parsed.protocol}//${parsed.hostname}`;
     }
   } catch {
     return null;
@@ -95,28 +101,48 @@ function createCorsResponse(
   return new Response(body, { ...options, headers });
 }
 
+async function hashClientIp(clientIp: string): Promise<string> {
+  const data = new TextEncoder().encode(clientIp);
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(digest), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
 async function isRateLimitedKV(
   clientIp: string,
   kv: KVNamespace,
-): Promise<boolean> {
-  if (!kv) return false;
+  ctx: ExecutionContext,
+): Promise<{ limited: boolean; retryAfterSeconds: number }> {
+  const nowMs = Date.now();
+  const retryAfterSeconds = Math.max(
+    1,
+    Math.ceil((60000 - (nowMs % 60000)) / 1000),
+  );
 
-  const windowKey = `rl:${clientIp}:${Math.floor(Date.now() / 60000)}`;
+  if (!kv) return { limited: false, retryAfterSeconds };
 
   try {
+    const ipHash = await hashClientIp(clientIp);
+    const windowKey = `rl:${ipHash}:${Math.floor(nowMs / 60000)}`;
     const current = await kv.get(windowKey);
-    const count = current ? Number.parseInt(current, 10) : 0;
+    const parsed = current ? Number.parseInt(current, 10) : 0;
+    const count = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 
-    if (!Number.isFinite(count) || count >= MAX_REQUESTS_PER_MIN) {
-      return count >= MAX_REQUESTS_PER_MIN;
+    if (count >= MAX_REQUESTS_PER_MIN) {
+      return { limited: true, retryAfterSeconds };
     }
 
-    await kv.put(windowKey, String(count + 1), { expirationTtl: 120 });
+    ctx.waitUntil(
+      kv.put(windowKey, String(count + 1), { expirationTtl: 120 }).catch(() => {
+        // Best-effort KV write; ignore failures.
+      }),
+    );
   } catch {
     // KV is best-effort protection. A KV failure must not take down the public API.
   }
 
-  return false;
+  return { limited: false, retryAfterSeconds };
 }
 
 async function readUpstreamBody(response: Response): Promise<string | null> {
@@ -157,7 +183,11 @@ async function readUpstreamBody(response: Response): Promise<string | null> {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(
+    request: Request,
+    env: Env,
+    ctx: ExecutionContext,
+  ): Promise<Response> {
     const allowedOrigin = getAllowedOrigin(request);
 
     if (request.method === "OPTIONS") {
@@ -166,7 +196,10 @@ export default {
           JSON.stringify({ error: "Forbidden Origin" }),
           {
             status: 403,
-            headers: { "Content-Type": "application/json" },
+            headers: {
+              "Content-Type": "application/json",
+              "Cache-Control": "no-store",
+            },
           },
           null,
         );
@@ -181,7 +214,10 @@ export default {
         JSON.stringify({ error: "Forbidden Origin" }),
         {
           status: 403,
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "Cache-Control": "no-store",
+          },
         },
         null,
       );
@@ -194,6 +230,7 @@ export default {
           status: 405,
           headers: {
             "Content-Type": "application/json",
+            "Cache-Control": "no-store",
             Allow: "GET, OPTIONS",
           },
         },
@@ -203,8 +240,10 @@ export default {
 
     const url = new URL(request.url);
     const pathEngine = url.pathname.replace(/^\/+|\/+$/g, "").toLowerCase();
-    const engineKey = Object.hasOwn(SEARCH_ENGINES, pathEngine)
-      ? pathEngine
+    const engineKey = pathEngine
+      ? Object.hasOwn(SEARCH_ENGINES, pathEngine)
+        ? pathEngine
+        : ""
       : (url.searchParams.get("engine")?.trim().toLowerCase() ?? "");
     const query = url.searchParams.get("q")?.trim() ?? "";
 
@@ -230,7 +269,8 @@ export default {
     }
 
     const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
-    if (await isRateLimitedKV(clientIp, env.RATE_LIMIT_KV)) {
+    const rateLimit = await isRateLimitedKV(clientIp, env.RATE_LIMIT_KV, ctx);
+    if (rateLimit.limited) {
       return createResponse(
         JSON.stringify({ error: "Too Many Requests" }),
         {
@@ -238,7 +278,7 @@ export default {
           headers: {
             "Content-Type": "application/json",
             "Cache-Control": "no-store",
-            "Retry-After": "60",
+            "Retry-After": String(rateLimit.retryAfterSeconds),
           },
         },
         allowedOrigin,
@@ -252,6 +292,7 @@ export default {
     try {
       const upstreamResponse = await fetch(upstreamUrl, {
         method: "GET",
+        redirect: "error",
         headers: {
           "User-Agent": BROWSER_USER_AGENT,
           Accept: "application/json, text/javascript, */*; q=0.01",
@@ -321,15 +362,17 @@ export default {
         allowedOrigin,
       );
     } catch (error) {
-      const message =
-        error instanceof Error && error.name === "AbortError"
-          ? "Upstream request timed out"
-          : "Failed to connect to upstream search engine";
+      const timedOut =
+        controller.signal.aborted ||
+        (error instanceof Error && error.name === "AbortError");
+      const message = timedOut
+        ? "Upstream request timed out"
+        : "Failed to connect to upstream search engine";
 
       return createResponse(
         JSON.stringify({ error: message }),
         {
-          status: 502,
+          status: timedOut ? 504 : 502,
           headers: {
             "Content-Type": "application/json",
             "Cache-Control": "no-store",
