@@ -292,7 +292,7 @@ export default {
     try {
       const upstreamResponse = await fetch(upstreamUrl, {
         method: "GET",
-        redirect: "error",
+        redirect: "manual",
         headers: {
           "User-Agent": BROWSER_USER_AGENT,
           Accept: "application/json, text/javascript, */*; q=0.01",
