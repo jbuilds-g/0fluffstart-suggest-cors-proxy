@@ -9,5 +9,13 @@
       "binding": "RATE_LIMIT_KV",
       "id": "aa1aa15f033244f09bd48f7c4bb30065"
     }
-  ]
+  ],
+  "previews": {
+    "kv_namespaces": [
+      {
+        "binding": "RATE_LIMIT_KV",
+        "id": "7ec029dab70d4869a0a0a5f3765bed0e"
+      }
+    ]
+  }
 }
