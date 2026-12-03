@@ -40,7 +40,7 @@ Requests with an unrecognized `Origin` are rejected. Requests without an `Origin
 
 ### Prerequisites
 
-- Node.js (v18 or higher)
+- Node.js (22.18+ for the built-in TypeScript test runner)
 - Cloudflare CLI (Wrangler)
 
 ### Local Setup
@@ -53,6 +53,14 @@ Requests with an unrecognized `Origin` are rejected. Requests without an `Origin
    `npm install`
 4. Run locally:
    `npx wrangler dev`
+
+### Verify changes
+
+Run `npm test` and `npm run typecheck` before previewing a change. For a live
+smoke test, use the **development** Worker URL and a synthetic query. Verify
+that Google, Bing, DuckDuckGo, and Brave each return a nonempty JSON suggestion
+list with the development Pages origin. The local tests mock upstream replies
+and cannot validate upstream availability from the Cloudflare edge.
 
 ### Deploy to Cloudflare
 

@@ -20,9 +20,9 @@ const BROWSER_USER_AGENT =
 
 const SEARCH_ENGINES: Record<string, (query: string) => string> = {
   google: (q) =>
-    `https://suggestqueries.google.com/complete/search?client=chrome&q=${q}`,
-  bing: (q) => `https://api.bing.com/osjson.aspx?query=${q}`,
-  duckduckgo: (q) => `https://duckduckgo.com/ac/?q=${q}&type=list`,
+    `https://www.google.com/complete/search?client=chrome&q=${q}`,
+  bing: (q) => `https://www.bing.com/osjson.aspx?query=${q}`,
+  duckduckgo: (q) => `https://ac.duckduckgo.com/ac/?q=${q}&type=list`,
   brave: (q) => `https://search.brave.com/api/suggest?q=${q}`,
 };
 
@@ -182,6 +182,47 @@ async function readUpstreamBody(response: Response): Promise<string | null> {
   }
 }
 
+// Some providers label plain JSON as JavaScript. Parse it, never execute it.
+const SUGGESTION_CONTENT_TYPES = new Set([
+  "",
+  "application/json",
+  "application/javascript",
+  "text/javascript",
+  "text/plain",
+]);
+
+function parseSuggestions(text: string, provider: string): string[] | null {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return null;
+  }
+
+  if (!Array.isArray(data)) return null;
+  if (
+    typeof data[0] === "string" &&
+    Array.isArray(data[1]) &&
+    data[1].every((item: unknown) => typeof item === "string")
+  ) {
+    return data[1];
+  }
+  // DuckDuckGo also serves JSON arrays of { phrase } objects.
+  if (
+    provider === "duckduckgo" &&
+    data.every(
+      (item: unknown): item is { phrase: string } =>
+        typeof item === "object" &&
+        item !== null &&
+        "phrase" in item &&
+        typeof item.phrase === "string",
+    )
+  ) {
+    return data.map((item) => item.phrase);
+  }
+  return null;
+}
+
 export default {
   async fetch(
     request: Request,
@@ -293,6 +334,7 @@ export default {
       const upstreamResponse = await fetch(upstreamUrl, {
         method: "GET",
         redirect: "manual",
+        cache: "no-store",
         headers: {
           "User-Agent": BROWSER_USER_AGENT,
           Accept: "application/json, text/javascript, */*; q=0.01",
@@ -315,13 +357,11 @@ export default {
         );
       }
 
-      const contentType = upstreamResponse.headers.get("Content-Type") || "";
-      if (
-        contentType &&
-        !contentType.toLowerCase().startsWith("application/json") &&
-        !contentType.toLowerCase().startsWith("text/javascript") &&
-        !contentType.toLowerCase().startsWith("text/plain")
-      ) {
+      const contentType = (upstreamResponse.headers.get("Content-Type") || "")
+        .split(";")[0]
+        .trim()
+        .toLowerCase();
+      if (!SUGGESTION_CONTENT_TYPES.has(contentType)) {
         return createResponse(
           JSON.stringify({ error: "Unsupported upstream response type" }),
           {
@@ -350,12 +390,28 @@ export default {
         );
       }
 
+      const suggestions = parseSuggestions(responseData, engineKey);
+      if (!suggestions) {
+        return createResponse(
+          JSON.stringify({ error: "Invalid upstream suggestions response" }),
+          {
+            status: 502,
+            headers: {
+              "Content-Type": "application/json",
+              "Cache-Control": "no-store",
+            },
+          },
+          allowedOrigin,
+        );
+      }
+
       return createResponse(
-        responseData,
+        JSON.stringify([query, suggestions]),
         {
           status: 200,
           headers: {
-            "Content-Type": contentType || "application/json",
+            "Content-Type": "application/json; charset=utf-8",
+            "X-Content-Type-Options": "nosniff",
             "Cache-Control": "private, max-age=60",
           },
         },
