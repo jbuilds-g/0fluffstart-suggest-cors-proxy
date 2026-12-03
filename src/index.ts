@@ -20,8 +20,8 @@ const BROWSER_USER_AGENT =
 
 const SEARCH_ENGINES: Record<string, (query: string) => string> = {
   google: (q) =>
-    `https://www.google.com/complete/search?client=chrome&q=${q}`,
-  bing: (q) => `https://www.bing.com/osjson.aspx?query=${q}`,
+    `https://www.google.com/complete/search?client=firefox&q=${q}`,
+  bing: (q) => `https://www.bing.com/osjson.aspx?form=OSDJAS&query=${q}`,
   duckduckgo: (q) => `https://ac.duckduckgo.com/ac/?q=${q}&type=list`,
   brave: (q) => `https://search.brave.com/api/suggest?q=${q}`,
 };
@@ -345,7 +345,10 @@ export default {
 
       if (!upstreamResponse.ok) {
         return createResponse(
-          JSON.stringify({ error: "Upstream search engine returned an error" }),
+          JSON.stringify({
+            error: "Upstream search engine returned an error",
+            upstreamStatus: upstreamResponse.status,
+          }),
           {
             status: 502,
             headers: {
@@ -393,7 +396,11 @@ export default {
       const suggestions = parseSuggestions(responseData, engineKey);
       if (!suggestions) {
         return createResponse(
-          JSON.stringify({ error: "Invalid upstream suggestions response" }),
+          JSON.stringify({
+            error: responseData.trim()
+              ? "Invalid upstream suggestions response"
+              : "Empty upstream suggestions response",
+          }),
           {
             status: 502,
             headers: {
