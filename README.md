@@ -72,4 +72,4 @@ and cannot validate upstream availability from the Cloudflare edge.
 
 ## License
 
-Distributed under the MIT License. See `LICENSE` for details.
+Distributed under the AGPL-3.0. See `LICENSE` for details.
